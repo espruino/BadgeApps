@@ -1,12 +1,13 @@
 // SPDX-FileCopyrightText: 2026 Thomas Steiner
 // SPDX-License-Identifier: MIT
 
-/* Get a random dad joke from icanhazdadjoke.com and display it */
+/* Show the dad jokes from icanhazdadjoke.com one after another */
 const HOST = "icanhazdadjoke.com";
 const USER_AGENT = "Espruino Badge dadjoke app (https://github.com/espruino/BadgeApps)";
-const SEEN_FILE = "dadjoke.json";
-const SEEN_MAX = 48; // one day of refreshes, so no joke repeats within a day
+const STATE_FILE = "dadjoke.json";
+const TZ_FILE = "dadjoke.tz.json"; // written by custom.html in the App Loader
 const REFRESH_MINS = 30;
+const NIGHT_END = 6; // no new jokes from midnight until 6:00 local time
 
 var http = require("http");
 var log = print;
@@ -201,33 +202,34 @@ function parseJoke(raw) {
     i = j + 6;
   }
   let json = JSON.parse(out + raw.substr(i));
+  let total = json.total_jokes;
+  if (json.results) json = json.results[0]; // a page of search results
+  if (!json) return { total : total };
   let text = "";
   for (i = 0; i < json.joke.length; i++) {
     let c = json.joke.charCodeAt(i);
     if (c == 10 || (c >= 32 && c < 127)) text += json.joke[i];
   }
   text = text.split("\n").map(s => s.trim()).filter(s => s != "").join("\n");
-  return { id : json.id, text : text };
+  return { id : json.id, text : text, total : total };
 }
 
-function httpGet() {
-  log("Fetch https://" + HOST + "/");
+/* GET `opts` and resolve with `{ body, date }`, where `date` is the server's
+   clock in ms since 1970, taken from its Date header */
+function httpGet(opts) {
+  log("Fetch " + opts.host + opts.path);
   return new Promise((resolve, reject) => {
     var timeout = setTimeout(function() {
       reject("HTTP Timeout");
     }, 30000);
-    let opts = {
-      host : HOST, port : 443, path : "/", protocol : "https:",
-      headers : { "Accept" : "application/json", "User-Agent" : USER_AGENT }
-    };
     try {
       http.get(opts, function(res) {
-        let d = "";
+        let d = "", date = Date.parse(res.headers.Date);
         res.on('data', function(data) { d += data; });
         res.on('close', function() {
           clearTimeout(timeout);
           log("Fetch success");
-          resolve(d);
+          resolve({ body : d, date : date });
         });
       });
     } catch (e) {
@@ -237,11 +239,18 @@ function httpGet() {
   });
 }
 
-/* Fetch a joke, retrying a couple of times if it was shown recently */
-function getJoke(seen, tries) {
-  return httpGet().then(data => {
-    let joke = parseJoke(data);
-    if (seen.includes(joke.id) && tries > 1) return getJoke(seen, tries - 1);
+/* Fetch joke number `n` (counting from 0, wrapping around) of `total`. The
+   search endpoint lists every joke, one per page, in a fixed order. If the
+   collection shrank and the page is empty, try again with the new total. */
+function getJoke(n, total, retry) {
+  return httpGet({
+    host : HOST, port : 443, path : "/search?limit=1&page=" + (n % total + 1), protocol : "https:",
+    headers : { "Accept" : "application/json", "User-Agent" : USER_AGENT }
+  }).then(res => {
+    if (res.date > 0) setTime(res.date / 1000);
+    let joke = parseJoke(res.body);
+    if (!joke.text && !retry && joke.total > 0) return getJoke(n, joke.total, true);
+    if (!joke.text) throw "No joke";
     return joke;
   });
 }
@@ -254,25 +263,47 @@ function canWakeOnButtons() {
   let major = +v[0], minor = parseInt(v[1]), build = +(v[1].split(".")[1] || 0);
   return major > 2 || (major == 2 && (minor > 29 || (minor == 29 && build >= 491)));
 }
+/* The local UTC offset in minutes at `now`, from the offset changes the App
+   Loader worked out for the chosen time zone (`[seconds since 1970, minutes]`
+   pairs, oldest first). Undefined if there is no time zone file. */
+function utcOffset(now) {
+  let tz = require("Storage").readJSON(TZ_FILE, 1), off;
+  if (tz && tz.o) tz.o.forEach(c => { if (c[0] * 1000 <= now || off === undefined) off = c[1]; });
+  return off;
+}
+
+/* Sleep for `mins`, or until 6:00 if that would wake us during the night.
+   Without a clock set from the server or a time zone, just sleep for `mins`. */
 function sleep(mins) {
   Badge.setLEDs(); // off
+  let ms = mins * 60000, now = Date.now(), off = utcOffset(now);
+  if (off !== undefined && now > 1.7e12) { // the clock was set from the server
+    let local = now + off * 60000, day = 86400000;
+    let wake = local + ms, inDay = ((wake % day) + day) % day;
+    if (inDay < NIGHT_END * 3600000) {
+      ms = wake - inDay + NIGHT_END * 3600000 - local;
+      ms -= (utcOffset(now + ms) - off) * 60000; // clocks change overnight
+    }
+  }
+  log("Sleeping " + Math.round(ms / 60000) + " min");
   if (canWakeOnButtons()) {
-    ESP32.deepSleep({ timeout : mins * 60 * 1000, ext1 : [BTN1, BTN2], ext1Level : false });
+    ESP32.deepSleep({ timeout : ms, ext1 : [BTN1, BTN2], ext1Level : false });
   } else {
-    ESP32.deepSleep(mins * 60 * 1000000);
+    ESP32.deepSleep(ms * 1000);
   }
 }
 
 function showJoke() {
-  Badge.setLEDs("#110"); // dim yellow while we fetch and render
-  let state = require("Storage").readJSON(SEEN_FILE, 1) || {};
-  let seen = state.seen || [], shade = state.shade | 0;
+  let state = require("Storage").readJSON(STATE_FILE, 1) || {};
+  let n = state.n | 0, shade = state.shade | 0;
   Badge.connectWiFi().then(function() {
-    return getJoke(seen, 3);
+    return getJoke(n, state.total || 744);
   }).then(joke => {
     log(joke.text);
-    seen = seen.filter(id => id != joke.id).concat([joke.id]).slice(-SEEN_MAX);
-    require("Storage").writeJSON(SEEN_FILE, { seen : seen, shade : (shade + 1) % SHADES.length });
+    state.total = joke.total || state.total || 744;
+    state.n = (n + 1) % state.total;
+    state.shade = (shade + 1) % SHADES.length;
+    require("Storage").writeJSON(STATE_FILE, state);
     setShade(shade);
     let l = layout(Graphics.createArrayBuffer(8, 8, 1), joke.text);
     return Badge.showRendering(function(g) { draw(g, l); });
