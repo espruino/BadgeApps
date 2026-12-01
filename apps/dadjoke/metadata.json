@@ -1,0 +1,16 @@
+{
+  "id": "dadjoke",
+  "name": "Dad Joke",
+  "icon": "icon.png",
+  "version": "0.01",
+  "description": "Display the dad jokes from icanhazdadjoke.com one after another, a new one every 30 minutes (paused from midnight to 6:00 in the time zone you pick when installing), with the smiley in a new color each time. Press a button for a new joke, or hold one for 1.5s to stay awake (blue LEDs) for connecting.",
+  "screenshots": [{"url":"screenshot.png"}],
+  "custom": "custom.html",
+  "tags": "",
+  "storage": [
+    { "name": ".bootcde", "url": "app.js" }
+  ],
+  "data": [
+    { "name": "dadjoke.json" }
+  ]
+}

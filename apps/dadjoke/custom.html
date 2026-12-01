@@ -1,0 +1,74 @@
+<!-- SPDX-FileCopyrightText: 2026 Thomas Steiner -->
+<!-- SPDX-License-Identifier: MIT -->
+<html>
+  <head>
+    <link rel="stylesheet" href="../../css/spectre.min.css">
+  </head>
+  <body>
+    <p>The badge pauses from midnight until 6:00, so it needs to know its time zone. It uses this computer's time zone unless you pick another one.</p>
+    <div class="form-group">
+      <label class="form-label" for="zone">Time zone</label>
+      <select class="form-select" id="zone"></select>
+    </div>
+    <p id="now"></p>
+    <p><button id="upload" class="btn btn-primary">Upload</button></p>
+
+    <script src="../../core/lib/customize.js"></script>
+
+    <script>
+      const YEARS = 10;
+      const zoneSelect = document.getElementById("zone");
+      const here = Intl.DateTimeFormat().resolvedOptions().timeZone;
+      const zones = Intl.supportedValuesOf ? Intl.supportedValuesOf("timeZone") : [here];
+      if (!zones.includes(here)) zones.push(here);
+      zones.forEach(z => zoneSelect.add(new Option(z.replace(/_/g, " "), z, false, z == here)));
+
+      // UTC offset of `zone` at time `t` (ms), in minutes
+      function offsetAt(zone, t) {
+        const name = new Intl.DateTimeFormat("en-US", { timeZone : zone, timeZoneName : "longOffset" })
+          .formatToParts(t).find(p => p.type == "timeZoneName").value; // "GMT+05:30", or "GMT"
+        const m = name.match(/([+-])(\d\d):(\d\d)/);
+        return m ? (m[1] == "-" ? -1 : 1) * (+m[2] * 60 + +m[3]) : 0;
+      }
+
+      // Every offset change from now for `YEARS` years, as [seconds since 1970,
+      // minutes east of UTC] pairs. The first pair is the offset right now.
+      function transitions(zone) {
+        const DAY = 86400000, end = Date.now() + YEARS * 365.25 * DAY;
+        let t = Math.floor(Date.now() / 60000) * 60000, off = offsetAt(zone, t);
+        const list = [[t / 1000, off]];
+        for (let next = t + DAY; next < end; t = next, next += DAY) {
+          const o = offsetAt(zone, next);
+          if (o == off) continue;
+          let lo = t, hi = next; // narrow down to the minute the offset changes
+          while (hi - lo > 60000) {
+            const mid = lo + Math.floor((hi - lo) / 120000) * 60000;
+            if (offsetAt(zone, mid) == off) lo = mid; else hi = mid;
+          }
+          list.push([hi / 1000, o]);
+          off = o;
+        }
+        return list;
+      }
+
+      function showNow() {
+        const zone = zoneSelect.value, off = offsetAt(zone, Date.now());
+        const time = new Date().toLocaleTimeString("en-US", { timeZone : zone, hour : "numeric", minute : "2-digit" });
+        const sign = off < 0 ? "-" : "+", h = Math.floor(Math.abs(off) / 60), m = Math.abs(off) % 60;
+        document.getElementById("now").textContent =
+          `It is ${time} there now (UTC${sign}${h}${m ? ":" + String(m).padStart(2, "0") : ""}).`;
+      }
+      zoneSelect.addEventListener("change", showNow);
+      showNow();
+
+      document.getElementById("upload").addEventListener("click", function() {
+        const zone = zoneSelect.value;
+        sendCustomizedApp({
+          storage : [
+            { name : "dadjoke.tz.json", content : JSON.stringify({ zone : zone, o : transitions(zone) }) }
+          ]
+        });
+      });
+    </script>
+  </body>
+</html>
