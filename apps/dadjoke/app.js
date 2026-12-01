@@ -8,6 +8,7 @@ const STATE_FILE = "dadjoke.json";
 const TZ_FILE = "dadjoke.tz.json"; // written by custom.html in the App Loader
 const REFRESH_MINS = 30;
 const NIGHT_END = 6; // no new jokes from midnight until 6:00 local time
+const MAX_SLEEP_MINS = 30; // longest single sleep on firmware before 2v29.491
 
 var http = require("http");
 var log = print;
@@ -285,12 +286,32 @@ function sleep(mins) {
       ms -= (utcOffset(now + ms) - off) * 60000; // clocks change overnight
     }
   }
+  doze(ms);
+}
+
+/* Deep sleep for `ms`. Older firmware takes the time as a 32-bit count of
+   microseconds, which overflows after about 35 minutes, so a longer sleep is
+   split up: `wakeAt` in the state file tells the next start to go straight
+   back to sleep, without WiFi, until the time is up. */
+function doze(ms) {
   log("Sleeping " + Math.round(ms / 60000) + " min");
   if (canWakeOnButtons()) {
     ESP32.deepSleep({ timeout : ms, ext1 : [BTN1, BTN2], ext1Level : false });
-  } else {
-    ESP32.deepSleep(ms * 1000);
+    return;
   }
+  let state = require("Storage").readJSON(STATE_FILE, 1) || {};
+  let chunk = Math.min(ms, MAX_SLEEP_MINS * 60000);
+  if (ms > chunk) state.wakeAt = Date.now() + ms;
+  else delete state.wakeAt;
+  require("Storage").writeJSON(STATE_FILE, state);
+  ESP32.deepSleep(chunk * 1000);
+}
+
+/* True if a split-up sleep is still running. The clock keeps time through
+   deep sleep, so it only fails this check after a power cycle. */
+function stillDozing() {
+  let state = require("Storage").readJSON(STATE_FILE, 1) || {}, now = Date.now();
+  return state.wakeAt && now > 1.7e12 && now < state.wakeAt - 60000 ? state.wakeAt - now : 0;
 }
 
 function showJoke() {
@@ -323,7 +344,11 @@ let pressStart = getTime();
 let pressCheck = setInterval(function() {
   if (!BTN1.read() && !BTN2.read()) {
     clearInterval(pressCheck);
-    showJoke();
+    let left = stillDozing();
+    if (left) {
+      Badge.setLEDs(); // off
+      doze(left);
+    } else showJoke();
   } else if (getTime() - pressStart > 1.5) {
     clearInterval(pressCheck);
     log("Staying awake for connection");
