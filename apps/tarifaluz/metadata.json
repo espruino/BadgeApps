@@ -1,0 +1,17 @@
+{
+  "id": "tarifaluz",
+  "name": "Tarifa Luz 2.0TD",
+  "icon": "icon.png",
+  "version": "0.01",
+  "description": "Show what electricity costs right now on a Spanish 2.0TD tariff: the current period (punta, llano, or valle) with its price, when it ends, and today's periods. Knows weekends and national holidays, and updates when the period changes. Paste your prices (and, if needed, periods and holidays) as JSON when installing. Catalan, Spanish, or English. Hold a button for 1.5s at wakeup to stay awake (blue LEDs) for connecting.",
+  "screenshots": [{"url":"screenshot.png"}],
+  "custom": "custom.html",
+  "tags": "",
+  "storage": [
+    { "name": ".bootcde", "url": "app.js" }
+  ],
+  "data": [
+    { "name": "tarifaluz.json" },
+    { "name": "tarifaluz.state.json" }
+  ]
+}
